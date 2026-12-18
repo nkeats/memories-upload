@@ -304,6 +304,7 @@ function paint(){
     : `<p class="do">Read the words to your song. Tap any line that isn't right and change it.</p>
        <p class="lede">Nothing is sung until you say the words are right. It's your story — if we've got a detail wrong, you're the one who knows.${asks?` Where we weren't sure of something, we've asked you under the line.`:''}</p>`;
   h+=cardsHTML(done);
+  h+=musicHTML(done);
   h+=voiceHTML();
   let sec=null;
   for(const l of L.lines){
@@ -348,6 +349,71 @@ function paint(){
   if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); ta.addEventListener('input',hint); hint(); }
   const cta=$('cta');
   if(cta){ cta.focus(); cta.setSelectionRange(cta.value.length,cta.value.length); cta.addEventListener('input',ccount); ccount(); }
+}
+
+/* 18 Dec 2026 (Nigel, after the anniversary film came out country and nobody remembered choosing it): THE MUSIC IS SHOWN WITH THE
+   WORDS, in plain words ("Country blues — acoustic and electric guitar, a shuffle, warm and unhurried"), with one simple way to change it
+   before the song is made. The start page's own server functions: suggest_genre(p_token) -> {genres, chosen {slug, plain}}; a change ->
+   genre_conflict first (B98: a sound that differs from the music they TYPED is asked about, never taken silently), then set_genre (and
+   keep_genre_card when they keep the card over their own words). Fixed once the words are approved (the song is being made). A server
+   that cannot say (suggest_genre missing or failing): no music section, as before - never a dead end.
+   Test: Song/pipeline/page_tests_music_words.py. */
+let MU=null;         // {chosen:{slug,plain}|null, genres:[{slug,label,plain,sample}], open, conflict:{slug,note,named}|null}
+async function loadMusic(){
+  try{ const sg=await rpc('suggest_genre',{p_token:TOKEN}); if(!sg||sg.error) throw new Error((sg&&sg.error)||'suggest_genre');
+    if(!Array.isArray(sg.genres)||!sg.genres.length){ MU=null; return; }          // nothing to choose from: no section
+    MU={chosen:sg.chosen||null,genres:sg.genres||[],open:false,conflict:null}; }
+  catch(e){ if(!/HTTP 404/.test(String(e&&e.message))) report('music style',e); MU=null; }
+}
+const genreOf=slug=>((MU&&MU.genres)||[]).find(g=>g.slug===slug)||null;
+const musicWords=c=>{ if(!c) return ''; const g=genreOf(c.slug);
+  return String(c.plain||(g?`${g.label} — ${String(g.plain||'').toLowerCase()}`:'')).trim(); };
+function musicHTML(done){
+  if(!MU) return '';
+  const c=MU.chosen, words=musicWords(c), g=c?genreOf(c.slug):null;
+  let h=`<div class="cards" id="music"><h2>Your music</h2>`;
+  h+=`<div class="card"><p class="lab">${done?'Your song is sung as…':'We’ll sing it as…'}</p>`
+    +(words?`<p class="words" id="musicwords">${esc(words)}</p>`:`<p class="none">No sound chosen yet</p>`)
+    +(g&&g.sample?`<button class="b" type="button" data-play="${esc(sampleUrl(g.sample))}" aria-label="Hear ${esc(g.label)}">&#9654; Hear it</button>`:'');
+  if(done){ return h+`</div></div>`; }
+  if(MU.conflict){
+    const k=genreOf(MU.conflict.slug);
+    h+=`<div class="q" id="mconf" tabindex="-1"><b>Which sound should we sing it in?</b> You told us you love “${esc(MU.conflict.note)}”.
+      <div class="qbtns">${(MU.conflict.named||[]).map(n=>{ const ng=genreOf(n.slug)||n;
+        return `<button class="b go" data-mnamed="${esc(n.slug)}">${esc(ng.label||n.slug)} – what I told you</button>`; }).join('')}
+      <button class="b" data-mkeep="${esc(MU.conflict.slug)}">${esc(k?k.label:MU.conflict.slug)}</button></div></div>`;
+  }else if(MU.open){
+    h+=`<p class="sub" style="margin:10px 0 6px">Choose the sound for your song. You can change it until you say the words are right.</p>`;
+    for(const x of MU.genres){
+      const on=!!(c&&c.slug===x.slug);
+      h+=`<div class="card"><button class="b${on?' go':''}" data-mgenre="${esc(x.slug)}" aria-pressed="${on}">${esc(x.label)}${on?' (chosen)':''}</button>
+        <p class="sub" style="margin:6px 0 0">${esc(x.plain||'')}</p>
+        ${x.sample?`<button class="b" type="button" data-play="${esc(sampleUrl(x.sample))}" aria-label="Hear ${esc(x.label)}">&#9654; Hear it</button>`:''}</div>`;
+    }
+    h+=`<div class="row"><button class="b" data-mclose="1">Keep ${words?'this sound':'it as it is'}</button></div>`;
+  }else{
+    h+=`<p class="sub" style="margin:8px 0 0">If that isn’t the sound you want, change it now – the song is made from these words and this music.</p>
+      <div class="row"><button class="b" data-mopen="1">Change the music</button></div>`;
+  }
+  return h+`<div class="err hide" id="merr" role="alert"></div></div></div>`;
+}
+async function pickMusic(slug,keep){
+  const fail=e=>{ report(keep?'keep_genre_card':'set_genre',e); paint(); const er=$('merr');
+    if(er){ er.textContent='That didn’t save. Please try again.'; er.classList.remove('hide'); } };
+  const named=MU.conflict&&(MU.conflict.named||[]).some(n=>n.slug===slug);
+  if(!keep&&!named){
+    let cf=null; try{ cf=await rpc('genre_conflict',{p_token:TOKEN,p_slug:slug}); }catch(_){ cf=null; }
+    if(cf&&cf.conflict&&Array.isArray(cf.named)&&cf.named.length){
+      MU.conflict={slug,note:cf.note||'',named:cf.named}; paint(); const q=$('mconf'); if(q){ q.scrollIntoView({block:'center'}); q.focus({preventScroll:true}); }
+      return;
+    }
+  }
+  try{ const r=await rpc('set_genre',{p_token:TOKEN,p_slug:slug,p_plain:null}); if(!r||r.error) throw new Error((r&&r.error)||'set_genre failed'); }
+  catch(e){ fail(e); return; }
+  if(keep){ try{ const k=await rpc('keep_genre_card',{p_token:TOKEN}); if(!k||k.error) throw new Error((k&&k.error)||'keep_genre_card failed'); }
+    catch(e){ fail(e); return; } }
+  await loadMusic(); paint();
+  const m=$('music'); if(m) m.scrollIntoView({block:'center'});
 }
 
 function voiceHTML(){
@@ -581,6 +647,12 @@ async function answerLine(id,yes,what){
 }
 document.addEventListener('click',ev=>{
   const t=ev.target.closest('button'); if(!t) return;
+  if(t.dataset.mopen){ if(!MU) return; MU.open=true; paint(); const m=$('music'); if(m) m.scrollIntoView({block:'start'}); return; }
+  if(t.dataset.mclose){ if(!MU) return; MU.open=false; MU.conflict=null; paint(); return; }
+  if(t.dataset.mgenre){ if(!MU||L.status==='approved') return; if(MU.chosen&&MU.chosen.slug===t.dataset.mgenre){ MU.open=false; paint(); return; }
+    t.disabled=true; pickMusic(t.dataset.mgenre,false); return; }
+  if(t.dataset.mnamed){ if(!MU) return; t.disabled=true; pickMusic(t.dataset.mnamed,false); return; }
+  if(t.dataset.mkeep){ if(!MU) return; t.disabled=true; pickMusic(t.dataset.mkeep,true); return; }
   if(t.dataset.voice){ if(VO&&VO.chosen===t.dataset.voice) return; t.disabled=true; setVoice(t.dataset.voice,t); return; }
   if(t.dataset.giver){ if(!VO) return; t.disabled=true; setGiver(t.dataset.giver,t); return; }
   if(t.dataset.play){ try{ if(AU) AU.pause(); AU=new Audio(t.dataset.play); AU.play().catch(e=>report('play voice sample',e)); }
@@ -673,6 +745,7 @@ async function load(){
   if(VO&&VO.returning&&!VO.gift) VO=null;                        // not a gift: nothing to show once the voice is chosen
   await loadPhotos();
   await loadStyle();
+  await loadMusic();
   await loadChorus();
 }
 
