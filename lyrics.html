@@ -149,6 +149,7 @@ button:disabled{opacity:.35;cursor:default}
 .heart ul{list-style:none;padding:0;margin:6px 0 12px}
 .heart li{font-family:"Newsreader",serif;font-size:clamp(20px,5vw,23px);line-height:1.4;margin:0 0 8px;padding-left:14px;border-left:3px solid var(--brass)}
 .heart .ask{font-size:18px;font-weight:600;margin:10px 0 8px}
+.heart .mine{margin:12px 0;padding:10px 12px;border-radius:10px;background:rgba(0,0,0,.04)}
 .heart .pts{display:flex;flex-direction:column;gap:8px;margin:6px 0 12px}
 .heart .pts button{text-align:left;font-family:"Newsreader",serif;font-size:19px;line-height:1.35}
 .heart textarea{width:100%;min-height:90px;font-size:18px;margin:6px 0 4px;box-sizing:border-box}
@@ -298,7 +299,8 @@ let open=null;       // id of the line being edited
 // 20 Dec (p53): the heart box - null = not shown. {open, keep:Set(refs), note, err, sent:'confirmed'|'changed'|null}
 let HE=null;
 // p53: the server gives every line question a default (kept as written) - then "These words are right" never waits for one
-const DEFAULTS=()=>!!(L&&L.lines||[]).some(l=>l.question_default);
+// 21 Dec 2026: the server takes defaults (p53) whenever it sends the heart - also on words with no line question (the card photo)
+const DEFAULTS=()=>!!(L&&(L.heart||(L.lines||[]).some(l=>l.question_default)));
 let confirming=false;
 // 11 Oct 2026 (ADDITIONS B32): WHOSE VOICE, asked here when the film was sent before the start page asked it (Tester 2's film
 // stopped at the song with no voice). The start page's own server functions: suggest_voice(p_token) -> {voices, suggested, why, chosen},
@@ -312,6 +314,7 @@ const secName=s=>{ s=String(s||'').replace(/[\[\]_]/g,' ').replace(/\s+/g,' ').t
   return s? s.charAt(0).toUpperCase()+s.slice(1) : ''; };
 
 function paint(){
+  const ta0=$('ta'), draft=(open&&ta0)?ta0.value:null;   // 21 Dec 2026: a line being typed survives a repaint (opening the heart box)
   const done=L.status==='approved';
   const changed=L.lines.filter(l=>l.edited).length;
   const asks=L.lines.filter(l=>l.question&&!l.edited).length;
@@ -332,7 +335,7 @@ function paint(){
     if(l.section!==sec){ if(sec!==null) h+='</div>'; sec=l.section; h+=`<div class="sec"><h3>${esc(secName(sec))}</h3>`; }
     if(open===l.id){
       const was=l.words_was||words(l.text);
-      h+=`<div class="ed"><textarea id="ta" aria-label="Change this line">${esc(l.text)}</textarea>
+      h+=`<div class="ed"><textarea id="ta" aria-label="Change this line">${esc(draft!==null?draft:l.text)}</textarea>
           <div class="row"><button class="b go" data-save="${l.id}">Save this line</button>
           <button class="b" data-cancel="1">Cancel</button>
           <div class="hint" id="hint">Keep it about ${was} words so it still fits the tune.</div>
@@ -396,16 +399,28 @@ function heartHTML(done){
       h+=`<button class="b${on?' go':''}" data-hpt="${esc(p.ref)}" aria-pressed="${on}">${on?'✓ ':''}“${esc(p.text)}”</button>`; }
     h+=`</div><label for="hnote" class="ask" style="display:block">Anything missing? Tell us in your own words (optional)</label>
       <textarea id="hnote" maxlength="500">${esc(HE.note)}</textarea>
-      <p class="sub">We’ll rewrite your words around this before anything is sung - nothing is paid for until you say the words are right. We’ll email you when the new words are ready.</p>
+      <p class="sub">We’ll rewrite your words around this before anything is sung - nothing is paid for until you say the words are right. We’ll email you when the new words are ready.${(L.lines||[]).some(l=>l.edited)?' Any line you’ve changed stays exactly as you wrote it.':''}</p>
       <div class="row" style="display:flex;gap:10px;flex-wrap:wrap"><button class="b go" data-hsend="1">Send</button><button class="b" data-hclose="1">Cancel</button></div>`;
   }
   if(HE.err) h+=`<div class="err" role="alert">${esc(HE.err)}</div>`;
+  /* 21 Dec 2026 (Nigel, item 4): after a heart change the words are rewritten - the lines THEY had changed are kept as they wrote them,
+     and any the new words have no place for are shown back here, never lost (plan.heart.your_edits, lyrics.your_edits). */
+  const YE=H.your_edits||null, gone=(YE&&Array.isArray(YE.not_in_new_words))?YE.not_in_new_words:[], kept=(YE&&Array.isArray(YE.kept))?YE.kept:[];
+  if(kept.length) h+=`<p class="sub" id="yourkept">The ${kept.length===1?'line':'lines'} you changed ${kept.length===1?'is':'are'} kept exactly as you wrote ${kept.length===1?'it':'them'}.</p>`;
+  if(gone.length) h+=`<div class="mine" id="yourgone"><p class="ask">${gone.length===1?'A line you wrote isn’t':'Lines you wrote aren’t'} in the new words:</p>
+    <ul>${gone.map(g=>`<li>“${esc(g.text)}”</li>`).join('')}</ul>
+    <p class="sub">To keep ${gone.length===1?'it':'one'}, tap the line below where you’d like it and type it in.</p></div>`;
   if(H.finish) h+=`<p class="fin">Your film ends with the words: <b>“${esc(H.finish)}”</b> - you can change them below.</p>`;
   return h+'</div>';
 }
 async function sendHeart(refs,note){
   HE.err='';
-  try{ const r=await rpc('set_heart',{p_token:TOKEN,p_refs:refs,p_note:note||null});
+  try{
+    // 21 Dec 2026 (item 4): a line they were still changing is saved first - the rewrite carries their edits, so it must have them all
+    const ta=$('ta'), ol=open&&L&&L.lines?L.lines.find(x=>x.id===open):null, tv=ta?ta.value.trim():'';
+    if(ol&&tv&&tv!==String(ol.text||'').trim()){ const er=await rpc('edit_lyric_line',{p_token:TOKEN,p_line:open,p_text:tv});
+      if(er&&er.error) throw new Error(er.error); open=null; }
+    const r=await rpc('set_heart',{p_token:TOKEN,p_refs:refs,p_note:note||null});
     if(!r||r.error){ HE.err=(r&&r.message)||'That didn’t save. Please try again.'; if(r&&r.error) report('set_heart',new Error(r.error)); paint(); return; }
     if(r.rewriting){ $('nav').classList.add('hide'); $('nin').innerHTML='';   // nothing left to approve: new words are coming
       $('stage').innerHTML=`<h1>The words to your song</h1><p class="do" role="status" id="rewriting">Thank you - we’re rewriting your words around what matters most to you.</p><p class="lede">${esc(REWRITE_MSG)}</p>`; return; }
@@ -599,13 +614,17 @@ function photoHTML(k,done){
      opening card said Nigel & Leisa over Alex and Hayden in the car). Yes = their own choice (set_card_photo with that photo). */
   const who=CP.people?`a photo of ${esc(CP.people)}`:'the right photo for this card';
   if(!mine&&!locked) return `<div class="cph"><img src="${esc(PICS[id])}" alt="The ${k==='start'?'opening':'closing'} photograph" data-cph="${k}">
-    <div class="who" id="cpask-${k}"><b>Is this ${who}?</b>${DEFAULTS()?`<span class="qdef">If you don’t answer, we’ll use this photo.</span>`:''}</div></div>
+    <div class="who" id="cpask-${k}"><b>Is this ${who}?</b>${DEFAULTS()?`<span class="qdef">${photoDefaultSafe(k)?'If you don’t answer, we’ll use this photo.':'If you don’t answer, we won’t guess who is in it - we’ll check with you before your film is made.'}</span>`:''}</div></div>
     <div class="row"><button class="b go" data-cyes="${k}">Yes, that’s right</button><button class="b" data-cpick="${k}">No - choose another</button></div>
     <div class="err hide" id="cperr-${k}" role="alert"></div>`;
   return `<div class="cph"><img src="${esc(PICS[id])}" alt="The ${k==='start'?'opening':'closing'} photograph" data-cph="${k}">
     <div class="who">${mine?'You chose this photograph.':'We chose this photograph.'}</div></div>
     ${locked?'':`<div class="row"><button class="b" data-cpick="${k}">Choose a different photo</button>${mine?`<button class="b" data-creset="${k}">Use our choice</button>`:''}</div>`}`;
 }
+/* 21 Dec 2026 (Nigel, item 5 - CRD-06): a skipped photo question takes OUR start photo only when it is safe (one they said shows them,
+   or nobody in it - plan.heart.start_photo_default 'ours'); otherwise nothing is guessed and the film waits on that photo alone, before
+   any song is made (make_film's lyric checks). The closing photo shows the film's people and is never claimed by name. */
+function photoDefaultSafe(k){ return k!=='start'||!(L&&L.heart&&L.heart.start_photo_default==='none'); }
 /* B42b: a card photo still waiting for their yes (a card with words, our photo, not yet theirs, not locked) */
 function photoUnconfirmed(){
   if(!CP||CP.locked) return null;
@@ -713,7 +732,7 @@ async function answerLine(id,yes,what){
 document.addEventListener('click',ev=>{
   const t=ev.target.closest('button'); if(!t) return;
   if(t.dataset.hyes){ if(!heartOK()) return; t.disabled=true; sendHeart(L.heart.points.map(p=>p.ref),null); return; }
-  if(t.dataset.hopen){ if(!heartOK()) return; HE.open=true; HE.err=''; open=null; cardOpen=null; confirming=false; paint();
+  if(t.dataset.hopen){ if(!heartOK()) return; HE.open=true; HE.err=''; cardOpen=null; confirming=false; paint();   // 21 Dec: a line being typed stays open (saved before a heart change)
     const b=$('heart'); if(b) b.scrollIntoView({block:'start'}); return; }
   if(t.dataset.hclose){ if(!HE) return; HE.open=false; HE.err=''; HE.keep=new Set(L.heart.points.map(p=>p.ref)); paint(); return; }
   if(t.dataset.hpt){ if(!HE) return; const n=$('hnote'); if(n) HE.note=n.value; const r=t.dataset.hpt;
