@@ -37,6 +37,14 @@
   from approve_lyric or as the guard's HTTP 400) - the page then shows the first open question. B78.3: a line they write that is
   too long to sing as one phrase (over 10 syllables, counted as the pipeline counts a word it has no dictionary entry for) also
   says "That's a lot to sing in one line - try splitting it." Test: Song/pipeline/page_tests_b78_questions.
+  20 Dec 2026 (Nigel, approved 18 Dec): THE HEART OF YOUR SONG above the words - the 2-4 points the song is built around, in the
+  customer's own words (get_lyric's heart {points, candidates, finish}: lyrics.plan.heart, written by the pipeline, heart_answer.page_heart).
+  "Is that the heart of it? Anything missing?" - one tap to confirm, or keep / drop / add points from their own answers, plus a short
+  note; set_heart(p_token, p_refs, p_note) (server-wanted-p53). A change rewrites the words before any song is paid for (the page then
+  says so). The closing card's words are shown there too. EVERY QUESTION HAS A DEFAULT: a line's "Is this right?" unanswered keeps the
+  line as written, and a card photo not answered keeps our choice - "These words are right" no longer waits for them (standing rule:
+  never rely on the customer acting). Only when the server says so (a line's question_default): an older server keeps B78.1's wait.
+  Test: Song/pipeline/page_tests_heart.
 -->
 <style>
 :root{--ink:#0C0D10;--panel:#15171C;--p2:#1D1F26;--line:#2A2E37;--l2:#3C414C;
@@ -138,6 +146,14 @@ button:disabled{opacity:.35;cursor:default}
 .sty.plain .msg{font-size:4.6cqw;font-weight:500}
 .sty.plain .dt{font-size:3.4cqw;margin-top:1.4cqw;font-weight:500}
 .sty-note{font-size:13.5px;color:var(--fg3);line-height:1.45;margin:4px 0 6px}
+.heart ul{list-style:none;padding:0;margin:6px 0 12px}
+.heart li{font-family:"Newsreader",serif;font-size:clamp(20px,5vw,23px);line-height:1.4;margin:0 0 8px;padding-left:14px;border-left:3px solid var(--brass)}
+.heart .ask{font-size:18px;font-weight:600;margin:10px 0 8px}
+.heart .pts{display:flex;flex-direction:column;gap:8px;margin:6px 0 12px}
+.heart .pts button{text-align:left;font-family:"Newsreader",serif;font-size:19px;line-height:1.35}
+.heart textarea{width:100%;min-height:90px;font-size:18px;margin:6px 0 4px;box-sizing:border-box}
+.heart .fin{border-top:1px solid var(--line);margin-top:12px;padding-top:10px;font-size:16px;color:var(--fg2)}
+.qdef{display:block;margin-top:6px;font-size:15px;color:var(--fg2)}
 </style>
 
 <style id="preview-warm">
@@ -279,6 +295,10 @@ let PICS={};         // asset id -> picture URL (gallery)
 let picking=null;    // 'start' | 'finish' while the picker is open
 let STY=null;        // 4 Oct: {style, locked, styles:[...]} - null = no style section
 let open=null;       // id of the line being edited
+// 20 Dec (p53): the heart box - null = not shown. {open, keep:Set(refs), note, err, sent:'confirmed'|'changed'|null}
+let HE=null;
+// p53: the server gives every line question a default (kept as written) - then "These words are right" never waits for one
+const DEFAULTS=()=>!!(L&&L.lines||[]).some(l=>l.question_default);
 let confirming=false;
 // 11 Oct 2026 (ADDITIONS B32): WHOSE VOICE, asked here when the film was sent before the start page asked it (Tester 2's film
 // stopped at the song with no voice). The start page's own server functions: suggest_voice(p_token) -> {voices, suggested, why, chosen},
@@ -303,6 +323,7 @@ function paint(){
        <p class="lede">${VO&&!VO.chosen?'One thing left: choose whose voice sings it, below. We start your song the moment you do.':'We’re making your song now. You don’t need to do anything else.'}</p>`
     : `<p class="do">Read the words to your song. Tap any line that isn't right and change it.</p>
        <p class="lede">Nothing is sung until you say the words are right. It's your story — if we've got a detail wrong, you're the one who knows.${asks?` Where we weren't sure of something, we've asked you under the line.`:''}</p>`;
+  h+=heartHTML(done);
   h+=cardsHTML(done);
   h+=musicHTML(done);
   h+=voiceHTML();
@@ -322,6 +343,7 @@ function paint(){
     if(ANS[l.id] && !done) h+=`<div class="q" id="q-${l.id}" role="status"><div class="qdone">${ANS[l.id].yes?'Thank you - we’ll keep it.':'Thank you - we’ll put this line right from what you told us.'}</div></div>`;
     else if(l.question && !l.edited && !done && CANANSWER){         // 9 Oct (B4): "Is this true?" answered in one tap
       h+=`<div class="q" id="q-${l.id}"><b>Is this right?</b> ${esc(l.question)}
+          ${l.question_default?`<span class="qdef">If you don’t answer, we’ll keep this line as written.</span>`:''}
           <div class="qbtns"><button class="b go" data-qyes="${l.id}">Yes, that's right</button>
           <button class="b" data-qno="${l.id}" aria-expanded="${QNO===l.id}">No - </button></div>`;
       if(QNO===l.id) h+=`<label for="qwhat" style="display:block;margin-top:10px;font-size:18px">What really happened?</label>
@@ -339,17 +361,60 @@ function paint(){
   if(done){ $('nav').classList.add('hide'); return; }
   $('nav').classList.remove('hide');
   $('nin').innerHTML = confirming
-    ? `<div class="confirm">Once you say yes, we start singing these words. ${changed?`You've changed ${changed} line${changed===1?'':'s'}.`:'You haven\'t changed anything.'}</div>
+    ? `<div class="confirm">Once you say yes, we start singing these words. ${changed?`You've changed ${changed} line${changed===1?'':'s'}.`:'You haven\'t changed anything.'}${oq&&DEFAULTS()?` ${oq===1?'The line with a question you haven’t answered is':`The ${oq} lines with questions you haven’t answered are`} kept as written.`:''}</div>
        <button class="b" data-back="1">Not yet</button>
        <button class="b go" data-approve="1">Yes — make my song</button>`
     : `<div class="tally">${changed?`<b>${changed}</b> line${changed===1?'':'s'} changed`:'No changes yet'}</div>
-       ${oq?`<button class="b" id="qleft" data-firstq="1">${oq} question${oq===1?'':'s'} still to answer</button>`:''}
-       <button class="b go" data-ready="1" ${open||cardOpen||oq?'disabled':''}>These words are right</button>`;
+       ${oq?`<button class="b" id="qleft" data-firstq="1">${oq} question${oq===1?'':'s'} ${DEFAULTS()?'not answered (optional)':'still to answer'}</button>`:''}
+       <button class="b go" data-ready="1" ${open||cardOpen||(oq&&!DEFAULTS())||(HE&&HE.open)?'disabled':''}>These words are right</button>`;
   const ta=$('ta');
   if(ta){ ta.focus(); ta.setSelectionRange(ta.value.length,ta.value.length); ta.addEventListener('input',hint); hint(); }
   const cta=$('cta');
   if(cta){ cta.focus(); cta.setSelectionRange(cta.value.length,cta.value.length); cta.addEventListener('input',ccount); ccount(); }
 }
+
+/* 20 Dec 2026 (Nigel): THE HEART OF YOUR SONG - see the note at the top. The points are the server's copy of the customer's answers
+   (never words the page made); set_heart takes only refs it offered. Shown only before the words are approved. */
+const heartOK=()=>!!(L&&L.heart&&Array.isArray(L.heart.points)&&L.heart.points.length);
+function heartHTML(done){
+  if(done||!heartOK()) return '';
+  const H=L.heart, pts=H.points, cands=Array.isArray(H.candidates)?H.candidates:[];
+  if(!HE) HE={open:false,keep:new Set(pts.map(p=>p.ref)),note:'',err:'',sent:(L.heart_reply&&L.heart_reply.action==='confirmed')?'confirmed':null};
+  let h=`<div class="cards heart" id="heart"><h2>The heart of your song</h2>
+    <p class="sub">We built your song around ${pts.length===1?'this':'these'} - in your own words:</p>
+    <ul>${pts.map(p=>`<li>“${esc(p.text)}”</li>`).join('')}</ul>`;
+  if(!HE.open){
+    if(HE.sent==='confirmed') h+=`<p class="sub" role="status" id="heartthanks">Thank you - you told us that’s the heart of it.</p>
+      <div class="row"><button class="b" data-hopen="1">Change or add something</button></div>`;
+    else h+=`<p class="ask">${esc(H.asked||'Is that the heart of it? Anything missing?')}</p>
+      <div class="row" style="display:flex;gap:10px;flex-wrap:wrap"><button class="b go" data-hyes="1">Yes, that’s the heart of it</button>
+      <button class="b" data-hopen="1">Change or add something</button></div>`;
+  }else{
+    const all=[...pts,...cands.filter(c=>!pts.some(p=>p.ref===c.ref))];
+    h+=`<p class="ask">Keep what matters most - tap to keep or drop (up to 4):</p><div class="pts">`;
+    for(const p of all){ const on=HE.keep.has(p.ref);
+      h+=`<button class="b${on?' go':''}" data-hpt="${esc(p.ref)}" aria-pressed="${on}">${on?'✓ ':''}“${esc(p.text)}”</button>`; }
+    h+=`</div><label for="hnote" class="ask" style="display:block">Anything missing? Tell us in your own words (optional)</label>
+      <textarea id="hnote" maxlength="500">${esc(HE.note)}</textarea>
+      <p class="sub">We’ll rewrite your words around this before anything is sung - nothing is paid for until you say the words are right. We’ll email you when the new words are ready.</p>
+      <div class="row" style="display:flex;gap:10px;flex-wrap:wrap"><button class="b go" data-hsend="1">Send</button><button class="b" data-hclose="1">Cancel</button></div>`;
+  }
+  if(HE.err) h+=`<div class="err" role="alert">${esc(HE.err)}</div>`;
+  if(H.finish) h+=`<p class="fin">Your film ends with the words: <b>“${esc(H.finish)}”</b> - you can change them below.</p>`;
+  return h+'</div>';
+}
+async function sendHeart(refs,note){
+  HE.err='';
+  try{ const r=await rpc('set_heart',{p_token:TOKEN,p_refs:refs,p_note:note||null});
+    if(!r||r.error){ HE.err=(r&&r.message)||'That didn’t save. Please try again.'; if(r&&r.error) report('set_heart',new Error(r.error)); paint(); return; }
+    if(r.rewriting){ $('nav').classList.add('hide'); $('nin').innerHTML='';   // nothing left to approve: new words are coming
+      $('stage').innerHTML=`<h1>The words to your song</h1><p class="do" role="status" id="rewriting">Thank you - we’re rewriting your words around what matters most to you.</p><p class="lede">${esc(REWRITE_MSG)}</p>`; return; }
+    HE.open=false; HE.sent=r.action==='confirmed'?'confirmed':'changed';
+    if(r.action!=='confirmed'){ HE.err=''; HE.sentmsg=r.message; }
+    paint(); if(HE.sentmsg){ const b=$('heart'); if(b) b.insertAdjacentHTML('beforeend',`<p class="sub" role="status">${esc(HE.sentmsg)}</p>`); }
+  }catch(e){ report('set_heart',e); HE.err='That didn’t save. Please try again.'; paint(); }
+}
+const REWRITE_MSG='It usually takes about 15 minutes. We’ll email you when the new words are ready to read - nothing is sung until you say they’re right.';
 
 /* 18 Dec 2026 (Nigel, after the anniversary film came out country and nobody remembered choosing it): THE MUSIC IS SHOWN WITH THE
    WORDS, in plain words ("Country blues — acoustic and electric guitar, a shuffle, warm and unhurried"), with one simple way to change it
@@ -534,7 +599,7 @@ function photoHTML(k,done){
      opening card said Nigel & Leisa over Alex and Hayden in the car). Yes = their own choice (set_card_photo with that photo). */
   const who=CP.people?`a photo of ${esc(CP.people)}`:'the right photo for this card';
   if(!mine&&!locked) return `<div class="cph"><img src="${esc(PICS[id])}" alt="The ${k==='start'?'opening':'closing'} photograph" data-cph="${k}">
-    <div class="who" id="cpask-${k}"><b>Is this ${who}?</b></div></div>
+    <div class="who" id="cpask-${k}"><b>Is this ${who}?</b>${DEFAULTS()?`<span class="qdef">If you don’t answer, we’ll use this photo.</span>`:''}</div></div>
     <div class="row"><button class="b go" data-cyes="${k}">Yes, that’s right</button><button class="b" data-cpick="${k}">No - choose another</button></div>
     <div class="err hide" id="cperr-${k}" role="alert"></div>`;
   return `<div class="cph"><img src="${esc(PICS[id])}" alt="The ${k==='start'?'opening':'closing'} photograph" data-cph="${k}">
@@ -647,6 +712,18 @@ async function answerLine(id,yes,what){
 }
 document.addEventListener('click',ev=>{
   const t=ev.target.closest('button'); if(!t) return;
+  if(t.dataset.hyes){ if(!heartOK()) return; t.disabled=true; sendHeart(L.heart.points.map(p=>p.ref),null); return; }
+  if(t.dataset.hopen){ if(!heartOK()) return; HE.open=true; HE.err=''; open=null; cardOpen=null; confirming=false; paint();
+    const b=$('heart'); if(b) b.scrollIntoView({block:'start'}); return; }
+  if(t.dataset.hclose){ if(!HE) return; HE.open=false; HE.err=''; HE.keep=new Set(L.heart.points.map(p=>p.ref)); paint(); return; }
+  if(t.dataset.hpt){ if(!HE) return; const n=$('hnote'); if(n) HE.note=n.value; const r=t.dataset.hpt;
+    if(HE.keep.has(r)) HE.keep.delete(r); else if(HE.keep.size<4) HE.keep.add(r); else { HE.err='Up to four - drop one first.'; paint(); return; }
+    HE.err=''; paint(); return; }
+  if(t.dataset.hsend){ if(!HE) return; const n=$('hnote'); HE.note=n?n.value:HE.note; const note=HE.note.trim().slice(0,500);
+    if(!HE.keep.size&&!note){ HE.err='Keep at least one, or tell us in your own words.'; paint(); return; }
+    // nothing kept but a note: their note is the heart - the weightiest point stays as the anchor (the server needs one)
+    const refs=HE.keep.size?[...L.heart.points,...(L.heart.candidates||[])].map(p=>p.ref).filter(r=>HE.keep.has(r)):[L.heart.points[0].ref];
+    t.disabled=true; sendHeart(refs,note); return; }
   if(t.dataset.mopen){ if(!MU) return; MU.open=true; paint(); const m=$('music'); if(m) m.scrollIntoView({block:'start'}); return; }
   if(t.dataset.mclose){ if(!MU) return; MU.open=false; MU.conflict=null; paint(); return; }
   if(t.dataset.mgenre){ if(!MU||L.status==='approved') return; if(MU.chosen&&MU.chosen.slug===t.dataset.mgenre){ MU.open=false; paint(); return; }
@@ -706,11 +783,11 @@ document.addEventListener('click',ev=>{
   else if(t.dataset.save){ t.disabled=true; save(t.dataset.save); }
   else if(t.dataset.firstq){ toFirstQ(); }
   else if(t.dataset.ready){
-    if(openQs().length){ toFirstQ(); return; }                     // 20 Oct (B78.1): every question answered first
+    if(openQs().length&&!DEFAULTS()){ toFirstQ(); return; }       // 20 Oct (B78.1); 20 Dec (p53): a question has a default - never waits
     if(VO&&!VO.chosen){ const er=$('verr'), box=$('voices');      // 11 Oct (B32): the voice is chosen before the words are sent
       if(er){ er.textContent='Please choose whose voice sings it first.'; er.classList.remove('hide'); }
       if(box) box.scrollIntoView({behavior:'smooth',block:'center'}); return; }
-    const pk=photoUnconfirmed();                                    // 12 Oct night (B42b, CRD-06): the card photo is theirs first
+    const pk=DEFAULTS()?null:photoUnconfirmed();                   // 12 Oct night (B42b, CRD-06); 20 Dec: unanswered = our choice stays
     if(pk){ const er=$('cperr-'+pk), q=$('cpask-'+pk);
       if(er){ er.textContent='Please tell us if this photo is right first.'; er.classList.remove('hide'); }
       if(q) q.scrollIntoView({behavior:'smooth',block:'center'}); return; }
@@ -724,8 +801,8 @@ document.addEventListener('click',ev=>{
 let NOTES={};
 async function load(){
   const r=await rpc('get_lyric',{p_token:TOKEN});
-  if(r&&r.error) throw Object.assign(new Error(r.error),{refusal:r.error});
-  L=r;
+  if(r&&r.error) throw Object.assign(new Error(r.error),{refusal:r.error,rewriting:r.rewriting===true});
+  L=r; HE=null;
   try{ const st=await rpc('get_settings',{p_token:TOKEN}); NOTES=(st&&st.ok&&st.notes)||{}; }catch(_){ NOTES={}; }   // 8 Oct (A12)
   if(L.lines.some(l=>l.question)){                       // 9 Oct (B4): does the server take answers? (a line of no film: changes nothing)
     try{ const r=await rpc('answer_line_question',{p_token:TOKEN,p_line:'00000000-0000-0000-0000-000000000000',p_yes:true,p_what:null});
@@ -789,6 +866,7 @@ async function resingChorus(btn){
   if(!TOKEN){ $('stage').innerHTML='<p class="msg">This link is missing its code. Please open the link we sent you again.</p>'; return; }
   try{ await load(); paint(); }
   catch(e){
+    if(e.refusal==='no lyric yet'&&e.rewriting){ $('stage').innerHTML=`<h1>The words to your song</h1><p class="msg" id="rewriting">We’re rewriting your words around what you told us matters most. ${esc(REWRITE_MSG)}</p>`; return; }
     if(e.refusal==='no lyric yet'){ $('stage').innerHTML='<h1>The words to your song</h1><p class="msg">We’re still writing them. We’ll let you know when they’re ready to read.</p>'; return; }
     if(e.refusal==='unknown token'){ $('stage').innerHTML='<p class="msg">We couldn’t find your film from this link. Please open the link we sent you again.</p>'; return; }
     report('load',e); $('stage').innerHTML='<p class="msg">Something went wrong opening your song. Please try again in a minute.</p>';
