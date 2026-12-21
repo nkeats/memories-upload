@@ -546,17 +546,54 @@ let cardOpen=null;
 const CARD={start:{lab:'Your film opens with',max:60,none:'No words yet',add:'Write the opening words'},
             finish:{lab:'and ends with',max:90,none:'No words yet',add:'Write the closing words'}};
 const cardOf=k=>{ const c=(L&&L.cards)||{}; const t=c[k]; return {text:(t==null?'':String(t)), suggested:!!c[k+'_suggested']}; };
+/* 21 Dec 2026 (Nigel: "why don't we just ask the customer what they want on the end card? We could offer suggestions"). THE CUSTOMER
+   CHOOSES: get_lyric's cards.choices (p55: the PC's plan.card_choices) - 2-3 cards for each end, every one passing our card check, the
+   first already shown (and used if they choose nothing - nothing waits). Tap one, or "Write your own". Their own words are checked only
+   for fitting and not stopping mid-sentence (cutOff); on a film sung TO someone, a card that speaks ABOUT them is ASKED once - "Did
+   you mean 'you'?" - and "Keep my words" saves it as typed: their choice stands. No choices (a lyric from before p55): the one card as
+   before. Test: Song/pipeline/page_tests_card_choices. */
+const CQ={start:'What would you like your film to open with?',finish:'What would you like the last words of the film to say?'};
+const choicesOf=k=>{ const c=(L&&L.cards&&L.cards.choices)||null; const a=c&&Array.isArray(c[k])?c[k]:[];
+  return a.filter(x=>x&&typeof x.card==='string'&&x.card.trim()).map(x=>x.card.trim()); };
+const CUT_END=['and','but','or','nor','the','a','an','my','your','our','their','because','if','of'];
+const JOIN_START=['and','but','or','so','then','because','nor','yet','while','although','though','which','who','that'];
+function cutOff(t){ const w=(t.toLowerCase().replace(/’/g,"'").match(/[a-z0-9']+/g)||[]);
+  if(w.length>1&&JOIN_START.includes(w[0])) return `It starts with “${w[0]}” – the start of the sentence seems to be missing.`;
+  if(/[,;:\-–—]\s*$/.test(t)||(w.length>1&&CUT_END.includes(w[w.length-1])&&!/[!?]\s*$/.test(t))) return 'It seems to stop mid-sentence – could you finish it?';
+  return ''; }
+function aboutThem(t){ const c=(L&&L.cards&&L.cards.choices)||{}; if(c.voice!=='to-you') return '';
+  const s=t.replace(/\bshe(?:'ll| will)\s+be\s+(?:right|apples|sweet(?:\s+as)?|jake)\b/ig,' ').replace(/\bshe's\s+(?:right|apples|sweet\s+as|jake)\b(?!\s+(?:about|that|when|to|again))/ig,' ');
+  const m=s.match(/\b(she|her|hers|herself|he|him|his|himself)\b/i); if(m) return m[0];
+  for(const n of (c.to||[])){ if(!n) continue; const m2=new RegExp('\\b'+n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\b').exec(s); if(!m2) continue;
+    const before=s.slice(0,m2.index).trim(), after=s.slice(m2.index+n.length).trim();       // 'Leisa, ...' / '..., Leisa.' speak TO her
+    if(!((!before&&after.startsWith(','))||(before.endsWith(',')&&!after.replace(/[\s.!?]/g,'')))) return n; }
+  return ''; }
+let cardAsk=null;    // {k, v, who} - "Did you mean 'you'?" waiting for their answer
 function cardsHTML(done){
   let h=`<div class="cards"><h2>The words on screen</h2>
     <p class="sub">${done?'These are the words at the start and the end of your film.':'Your film opens and closes on a photograph with a few words over it. Please read them: if your film is for a different occasion than we’ve guessed – a Christmas or birthday present, say – change the words to suit.'}</p>`;
   for(const k of ['start','finish']){
-    const c=cardOf(k), m=CARD[k];
+    const c=cardOf(k), m=CARD[k], ch=done?[]:choicesOf(k);
     h+=`<div class="card"><p class="lab">${m.lab}…</p>`;
-    if(cardOpen===k&&!done){
+    if(cardAsk&&cardAsk.k===k&&!done){
+      const to=((L.cards.choices||{}).to||[]).join(' and ')||'them';
+      h+=`<p class="words">${esc(cardAsk.v)}</p>
+          <p style="margin:0 0 10px"><b>Did you mean ‘you’?</b> This film speaks to ${esc(to)}, and these words say “${esc(cardAsk.who)}”. It’s your choice – your words are kept exactly as you wrote them if you like.</p>
+          <div class="row"><button class="b go" data-caskedit="${k}">Change the words</button><button class="b" data-caskkeep="${k}">Keep my words</button></div>
+          <div class="err hide" id="cerr" role="alert"></div>`;
+    }else if(cardOpen===k&&!done){
       h+=`<textarea id="cta" maxlength="${m.max}" aria-label="${esc(m.lab)}">${esc(c.text)}</textarea>
           <p class="count" id="ccount"></p>
           <div class="row"><button class="b go" data-csave="${k}">Save</button><button class="b" data-ccancel="1">Cancel</button></div>
           <div class="err hide" id="cerr" role="alert"></div>`;
+    }else if(ch.length>1||(ch.length===1&&ch[0]!==c.text)){
+      h+=`<p style="margin:0 0 8px"><b>${CQ[k]}</b> Tap one, or write your own. If you choose nothing, we’ll use the first.</p>`;
+      const mine=c.text&&!ch.includes(c.text);
+      ch.forEach((x,i)=>{ const on=!mine&&x===c.text;
+        h+=`<div class="row"><button class="b${on?' go':''}" data-cword="${k}" data-ci="${i}" aria-pressed="${on}">${esc(x)}${on?' ✓':''}</button></div>`; });
+      if(mine) h+=`<p class="words">${esc(c.text)}</p><p class="tag">Your own words ✓</p>`;
+      h+=photoHTML(k,done);
+      h+=`<div class="row"><button class="b" data-cedit="${k}">${mine?'Change your words':'Write your own'}</button></div><div class="err hide" id="cerr-${k}" role="alert"></div>`;
     }else if(c.text){
       h+=`<p class="words">${esc(c.text)}</p>${c.suggested&&!done?`<p class="tag">Our suggestion, from what you told us.</p>`:''}`;
       h+=photoHTML(k,done);
@@ -784,12 +821,30 @@ document.addEventListener('click',ev=>{
         else alertLine('That didn’t save. Please try again.'); });
     return;
   }
-  if(t.dataset.cedit){ cardOpen=t.dataset.cedit; open=null; confirming=false; paint(); return; }
-  if(t.dataset.ccancel){ cardOpen=null; paint(); return; }
+  if(t.dataset.cedit){ cardOpen=t.dataset.cedit; cardAsk=null; open=null; confirming=false; paint(); return; }
+  if(t.dataset.ccancel){ cardOpen=null; cardAsk=null; paint(); return; }
+  if(t.dataset.cword){                                            // 21 Dec 2026: a card they tap - one of ours, already checked
+    const k=t.dataset.cword, v=choicesOf(k)[+t.dataset.ci]; if(!v) return;
+    t.disabled=true;
+    setCard(k,v).then(()=>{ cardOpen=null; cardAsk=null; paint(); })
+      .catch(e=>{ report('set cards',e); t.disabled=false; const er=$('cerr-'+k); if(er){ er.textContent='That didn’t save. Please try again.'; er.classList.remove('hide'); } });
+    return;
+  }
+  if(t.dataset.caskedit){ const k=t.dataset.caskedit, v=cardAsk?cardAsk.v:''; cardAsk=null; cardOpen=k; paint(); const ta=$('cta'); if(ta){ ta.value=v; ccount(); } return; }
+  if(t.dataset.caskkeep){                                         // their choice stands: saved exactly as typed
+    const k=t.dataset.caskkeep, v=cardAsk?cardAsk.v:''; t.disabled=true;
+    setCard(k,v).then(()=>{ cardAsk=null; cardOpen=null; paint(); })
+      .catch(e=>{ report('set cards',e); t.disabled=false; const er=$('cerr'); if(er){ er.textContent='That didn’t save. Please try again.'; er.classList.remove('hide'); } });
+    return;
+  }
   if(t.dataset.csave){
     const k=t.dataset.csave;
     const v=($('cta').value||'').trim().slice(0,CARD[k].max);
     if(!v){ const er=$('cerr'); if(er){ er.textContent='A card needs a few words – every film opens and closes with them.'; er.classList.remove('hide'); } return; }   // B98
+    const cut=cutOff(v);                                          // 21 Dec 2026: their words - it fits (maxlength) and is not cut off
+    if(cut){ const er=$('cerr'); if(er){ er.textContent=cut; er.classList.remove('hide'); } return; }
+    const who=aboutThem(v);                                       // a gift film: asked once, never refused
+    if(who){ cardAsk={k,v,who}; cardOpen=null; paint(); return; }
     t.disabled=true;
     setCard(k,v).then(()=>{ cardOpen=null; paint(); })
       .catch(e=>{ report('set cards',e); t.disabled=false; const er=$('cerr');
